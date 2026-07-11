@@ -1,4 +1,7 @@
-This contains the code for Zed's Vim emulation mode.
+This contains the code for Zed's Vim, Helix, and Meow modal editing modes.
+
+The staged plan for extending the first Meow slice is in the
+[Meow implementation roadmap](./MEOW_ROADMAP.md).
 
 Vim mode in Zed is supposed to primarily "do what you expect": it mostly tries to copy vim exactly, but will use Zed-specific functionality when available to make things smoother. This means Zed will never be 100% vim compatible, but should be 100% vim familiar!
 
@@ -29,7 +32,6 @@ cargo test -p vim --features neovim test_visual_star_hash
 ```
 
 This will run your keystrokes against a headless neovim and cache the results in the test_data directory. Note that neovim must be installed and reachable on your $PATH in order to run the feature.
-
 
 ## Testing zed-only behavior
 

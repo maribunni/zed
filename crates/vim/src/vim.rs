@@ -9,6 +9,7 @@ mod digraph;
 mod helix;
 mod indent;
 mod insert;
+mod meow;
 mod mode_indicator;
 mod motion;
 mod normal;
@@ -53,8 +54,7 @@ use std::{mem, ops::Range, sync::Arc};
 use surrounds::SurroundsType;
 use theme_settings::ThemeSettings;
 use ui::{IntoElement, SharedString, px};
-use vim_mode_setting::HelixModeSetting;
-use vim_mode_setting::VimModeSetting;
+use vim_mode_setting::ModalEditingMode;
 use workspace::{self, Pane, Workspace};
 
 use crate::{
@@ -279,6 +279,8 @@ actions!(
         ToggleVimMode,
         /// Toggles Helix mode on or off.
         ToggleHelixMode,
+        /// Toggles Meow mode on or off.
+        ToggleMeowMode,
     ]
 );
 
@@ -291,23 +293,31 @@ pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &ToggleVimMode, _, cx| {
             let fs = workspace.app_state().fs.clone();
-            let currently_enabled = VimModeSetting::get_global(cx).0;
+            let currently_enabled = ModalEditingMode::active(cx) == Some(ModalEditingMode::Vim);
             update_settings_file(fs, cx, move |setting, _| {
                 setting.vim_mode = Some(!currently_enabled);
-                if let Some(helix_mode) = &mut setting.helix_mode {
-                    *helix_mode = false;
-                }
+                setting.helix_mode = Some(false);
+                setting.meow_mode = Some(false);
             })
         });
 
         workspace.register_action(|workspace, _: &ToggleHelixMode, _, cx| {
             let fs = workspace.app_state().fs.clone();
-            let currently_enabled = HelixModeSetting::get_global(cx).0;
+            let currently_enabled = ModalEditingMode::active(cx) == Some(ModalEditingMode::Helix);
             update_settings_file(fs, cx, move |setting, _| {
                 setting.helix_mode = Some(!currently_enabled);
-                if let Some(vim_mode) = &mut setting.vim_mode {
-                    *vim_mode = false;
-                }
+                setting.vim_mode = Some(false);
+                setting.meow_mode = Some(false);
+            })
+        });
+
+        workspace.register_action(|workspace, _: &ToggleMeowMode, _, cx| {
+            let fs = workspace.app_state().fs.clone();
+            let currently_enabled = ModalEditingMode::active(cx) == Some(ModalEditingMode::Meow);
+            update_settings_file(fs, cx, move |setting, _| {
+                setting.meow_mode = Some(!currently_enabled);
+                setting.vim_mode = Some(false);
+                setting.helix_mode = Some(false);
             })
         });
 
@@ -515,6 +525,8 @@ impl editor::Addon for VimAddon {
 /// The state pertaining to Vim mode.
 pub(crate) struct Vim {
     pub(crate) mode: Mode,
+    pub(crate) modal_mode: ModalEditingMode,
+    pub(crate) meow: meow::MeowState,
     pub last_mode: Mode,
     pub temp_mode: bool,
     pub status_label: Option<SharedString>,
@@ -562,22 +574,25 @@ impl Vim {
     pub fn new(window: &mut Window, cx: &mut Context<Editor>) -> Entity<Self> {
         let editor = cx.entity();
 
-        let initial_vim_mode = VimSettings::get_global(cx).default_mode;
-        let (mode, last_mode) = if HelixModeSetting::get_global(cx).0 {
-            let initial_helix_mode = match initial_vim_mode {
-                Mode::Normal => Mode::HelixNormal,
-                Mode::Insert => Mode::Insert,
-                // Otherwise, we panic with a note that we should never get there due to the
-                // possible values of VimSettings::get_global(cx).default_mode being either Mode::Normal or Mode::Insert.
-                _ => unreachable!("Invalid default mode"),
-            };
-            (initial_helix_mode, Mode::HelixNormal)
-        } else {
-            (initial_vim_mode, Mode::Normal)
+        let initial_mode = VimSettings::get_global(cx).default_mode;
+        let modal_mode = ModalEditingMode::active(cx).unwrap_or(ModalEditingMode::Vim);
+        let (mode, last_mode) = match modal_mode {
+            ModalEditingMode::Vim => (initial_mode, Mode::Normal),
+            ModalEditingMode::Helix => {
+                let initial_helix_mode = match initial_mode {
+                    Mode::Normal => Mode::HelixNormal,
+                    Mode::Insert => Mode::Insert,
+                    _ => unreachable!("Invalid default mode"),
+                };
+                (initial_helix_mode, Mode::HelixNormal)
+            }
+            ModalEditingMode::Meow => (Mode::MeowNormal, Mode::MeowNormal),
         };
 
         cx.new(|cx| Vim {
             mode,
+            modal_mode,
+            meow: meow::MeowState::default(),
             last_mode,
             temp_mode: false,
             exit_temporary_mode: false,
@@ -617,12 +632,12 @@ impl Vim {
             return;
         }
 
-        let mut was_enabled = Vim::enabled(cx);
-        let mut was_helix_enabled = HelixModeSetting::get_global(cx).0;
+        let mut was_mode = ModalEditingMode::active(cx);
         let mut was_toggle = VimSettings::get_global(cx).toggle_relative_line_numbers;
         cx.observe_global_in::<SettingsStore>(window, move |editor, window, cx| {
-            let enabled = Vim::enabled(cx);
-            let helix_enabled = HelixModeSetting::get_global(cx).0;
+            let mode = ModalEditingMode::active(cx);
+            let enabled = mode.is_some();
+            let was_enabled = was_mode.is_some();
             let toggle = VimSettings::get_global(cx).toggle_relative_line_numbers;
             if enabled && was_enabled && (toggle != was_toggle) {
                 if toggle {
@@ -634,33 +649,45 @@ impl Vim {
                     editor.set_relative_line_number(None, cx)
                 }
             }
-            let helix_changed = was_helix_enabled != helix_enabled;
             was_toggle = toggle;
-            was_helix_enabled = helix_enabled;
 
-            let state_changed = (was_enabled != enabled) || (was_enabled && helix_changed);
+            let state_changed = was_mode != mode;
             if !state_changed {
                 return;
             }
             if was_enabled {
                 Self::deactivate(editor, cx);
             }
-            was_enabled = enabled;
+            was_mode = mode;
             if enabled {
                 Self::activate(editor, window, cx);
             }
         })
         .detach();
-        if was_enabled {
+        if was_mode.is_some() {
             Self::activate(editor, window, cx)
         }
     }
 
     fn activate(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        let meow_selection = if ModalEditingMode::active(cx) == Some(ModalEditingMode::Meow) {
+            let newest = editor.selections.newest_anchor().clone();
+            if editor.selections.count() > 1 {
+                editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                    selections.select_anchors(vec![newest.clone()])
+                });
+            }
+            Some(newest)
+        } else {
+            None
+        };
         let vim = Vim::new(window, cx);
         let state = vim.update(cx, |vim, cx| {
             if !editor.use_modal_editing() {
                 vim.mode = Mode::Insert;
+            }
+            if let Some(selection) = &meow_selection {
+                vim.meow.selection_active = selection.start != selection.end;
             }
 
             vim.state_for_editor_settings(cx)
@@ -985,6 +1012,7 @@ impl Vim {
             normal::register(editor, cx);
             insert::register(editor, cx);
             helix::register(editor, cx);
+            Vim::register_meow(editor, cx);
             motion::register(editor, cx);
             command::register(editor, cx);
             replace::register(editor, cx);
@@ -1064,10 +1092,6 @@ impl Vim {
         }
     }
 
-    pub fn enabled(cx: &mut App) -> bool {
-        VimModeSetting::get_global(cx).0 || HelixModeSetting::get_global(cx).0
-    }
-
     /// Called whenever an keystroke is typed so vim can observe all actions
     /// and keystrokes accordingly.
     fn observe_keystrokes(
@@ -1088,7 +1112,7 @@ impl Vim {
         }
         if let Some(action) = keystroke_event.action.as_ref() {
             // Keystroke is handled by the vim system, so continue forward
-            if action.name().starts_with("vim::") {
+            if action.name().starts_with("vim::") || action.name().starts_with("meow::") {
                 return;
             }
         } else if window.has_pending_keystrokes() || keystroke_event.keystroke.is_ime_in_progress()
@@ -1188,6 +1212,18 @@ impl Vim {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mode = match self.modal_mode {
+            ModalEditingMode::Vim => mode,
+            ModalEditingMode::Helix => match mode {
+                Mode::Normal => Mode::HelixNormal,
+                Mode::Visual => Mode::HelixSelect,
+                mode => mode,
+            },
+            ModalEditingMode::Meow => match mode {
+                Mode::Insert => Mode::Insert,
+                _ => Mode::MeowNormal,
+            },
+        };
         if self.temp_mode && mode == Mode::Normal {
             self.temp_mode = false;
             self.switch_mode(Mode::Normal, leave_selections, window, cx);
@@ -1231,14 +1267,6 @@ impl Vim {
                 editor.set_relative_line_number(Some(is_relative), cx)
             });
         }
-        if HelixModeSetting::get_global(cx).0 {
-            if self.mode == Mode::Normal {
-                self.mode = Mode::HelixNormal
-            } else if self.mode == Mode::Visual {
-                self.mode = Mode::HelixSelect
-            }
-        }
-
         if leave_selections {
             return;
         }
@@ -1382,7 +1410,7 @@ impl Vim {
                     cursor_shape.normal
                 }
             }
-            Mode::HelixNormal => cursor_shape.normal,
+            Mode::HelixNormal | Mode::MeowNormal => cursor_shape.normal,
             Mode::Replace => cursor_shape.replace,
             Mode::Visual | Mode::VisualLine | Mode::VisualBlock | Mode::HelixSelect => {
                 cursor_shape.visual
@@ -1417,6 +1445,7 @@ impl Vim {
             }
             Mode::Normal
             | Mode::HelixNormal
+            | Mode::MeowNormal
             | Mode::Replace
             | Mode::Visual
             | Mode::VisualLine
@@ -1437,12 +1466,24 @@ impl Vim {
             | Mode::VisualBlock
             | Mode::Replace
             | Mode::HelixNormal
-            | Mode::HelixSelect => false,
+            | Mode::HelixSelect
+            | Mode::MeowNormal => false,
             Mode::Normal => true,
         }
     }
 
     pub fn extend_key_context(&self, context: &mut KeyContext, cx: &App) {
+        if self.modal_mode == ModalEditingMode::Meow {
+            match self.mode {
+                Mode::Insert => context.set("meow_mode", "insert"),
+                _ => {
+                    context.add("MeowControl");
+                    context.set("meow_mode", "normal");
+                }
+            }
+            return;
+        }
+
         let mut mode = match self.mode {
             Mode::Normal => "normal",
             Mode::Visual | Mode::VisualLine | Mode::VisualBlock => "visual",
@@ -1450,6 +1491,7 @@ impl Vim {
             Mode::Replace => "replace",
             Mode::HelixNormal => "helix_normal",
             Mode::HelixSelect => "helix_select",
+            Mode::MeowNormal => "normal",
         }
         .to_string();
 
@@ -1965,7 +2007,7 @@ impl Vim {
                     })
                 });
             }
-            Mode::Insert | Mode::Replace | Mode::HelixNormal => {}
+            Mode::Insert | Mode::Replace | Mode::HelixNormal | Mode::MeowNormal => {}
         }
     }
 
@@ -1978,6 +2020,12 @@ impl Vim {
 
         let newest = editor.read(cx).selections.newest_anchor().clone();
         let is_multicursor = editor.read(cx).selections.count() > 1;
+        if self.modal_mode == ModalEditingMode::Meow {
+            self.meow_selections_changed(&newest, is_multicursor);
+            if self.mode == Mode::MeowNormal {
+                self.sync_vim_settings(window, cx);
+            }
+        }
         if self.mode == Mode::Insert && self.current_tx.is_some() {
             if let Some(current_anchor) = &self.current_anchor {
                 if current_anchor != &newest
@@ -2245,11 +2293,13 @@ impl Vim {
         VimEditorSettingsState {
             cursor_shape: self.cursor_shape(cx),
             clip_at_line_ends: self.clip_at_line_ends(),
-            collapse_matches: !HelixModeSetting::get_global(cx).0 && !self.search.cmd_f_search,
+            collapse_matches: self.modal_mode != ModalEditingMode::Helix
+                && !self.search.cmd_f_search,
             input_enabled: self.editor_input_enabled(),
             expects_character_input: self.expects_character_input(),
             autoindent: self.should_autoindent(),
-            cursor_offset_on_selection: self.mode.has_selection(),
+            cursor_offset_on_selection: self.mode.has_selection()
+                || (self.mode == Mode::MeowNormal && self.meow.selection_active),
             line_mode: matches!(self.mode, Mode::VisualLine),
             hide_edit_predictions: !matches!(self.mode, Mode::Insert | Mode::Replace)
                 && !(self.mode.is_normal()

@@ -22,7 +22,7 @@ use ui::{
     ButtonStyle, ContextMenu, ContextMenuEntry, DocumentationSide, IconButton, IconName, IconSize,
     PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*,
 };
-use vim_mode_setting::{HelixModeSetting, VimModeSetting};
+use vim_mode_setting::ModalEditingMode;
 use workspace::item::ItemBufferKind;
 use workspace::{
     ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, Workspace, item::ItemHandle,
@@ -322,8 +322,10 @@ impl Render for QuickActionBar {
         let editor_focus_handle = editor.focus_handle(cx);
         let editor = editor.downgrade();
         let editor_settings_dropdown = {
-            let vim_mode_enabled = VimModeSetting::get_global(cx).0;
-            let helix_mode_enabled = HelixModeSetting::get_global(cx).0;
+            let modal_editing_mode = ModalEditingMode::active(cx);
+            let vim_mode_enabled = modal_editing_mode == Some(ModalEditingMode::Vim);
+            let helix_mode_enabled = modal_editing_mode == Some(ModalEditingMode::Helix);
+            let meow_mode_enabled = modal_editing_mode == Some(ModalEditingMode::Meow);
 
             PopoverMenu::new("editor-settings")
                 .trigger_with_tooltip(
@@ -644,9 +646,8 @@ impl Render for QuickActionBar {
                                 None,
                                 {
                                     move |window, cx| {
-                                        let new_value = !vim_mode_enabled;
-                                        VimModeSetting::override_global(VimModeSetting(new_value), cx);
-                                        HelixModeSetting::override_global(HelixModeSetting(false), cx);
+                                        let mode = (!vim_mode_enabled).then_some(ModalEditingMode::Vim);
+                                        ModalEditingMode::override_global(mode, cx);
                                         window.refresh();
                                     }
                                 },
@@ -658,9 +659,21 @@ impl Render for QuickActionBar {
                                 None,
                                 {
                                     move |window, cx| {
-                                        let new_value = !helix_mode_enabled;
-                                        HelixModeSetting::override_global(HelixModeSetting(new_value), cx);
-                                        VimModeSetting::override_global(VimModeSetting(false), cx);
+                                        let mode = (!helix_mode_enabled).then_some(ModalEditingMode::Helix);
+                                        ModalEditingMode::override_global(mode, cx);
+                                        window.refresh();
+                                    }
+                                }
+                            );
+                            menu = menu.toggleable_entry(
+                                "Meow Mode",
+                                meow_mode_enabled,
+                                IconPosition::Start,
+                                None,
+                                {
+                                    move |window, cx| {
+                                        let mode = (!meow_mode_enabled).then_some(ModalEditingMode::Meow);
+                                        ModalEditingMode::override_global(mode, cx);
                                         window.refresh();
                                     }
                                 }

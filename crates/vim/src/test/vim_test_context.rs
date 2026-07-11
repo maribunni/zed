@@ -182,9 +182,33 @@ impl VimTestContext {
     pub fn enable_helix(&mut self) {
         self.cx.update(|_, cx| {
             SettingsStore::update_global(cx, |store, cx| {
-                store.update_user_settings(cx, |s| s.helix_mode = Some(true));
+                store.update_user_settings(cx, |s| {
+                    s.vim_mode = Some(false);
+                    s.helix_mode = Some(true);
+                    s.meow_mode = Some(false);
+                });
             });
         })
+    }
+
+    pub fn enable_meow(&mut self) {
+        self.cx.update(|_, cx| {
+            let mut meow_key_bindings =
+                settings::KeymapFile::load_asset_allow_partial_failure("keymaps/meow.json", cx)
+                    .expect("Meow keymap should load");
+            for key_binding in &mut meow_key_bindings {
+                key_binding.set_meta(settings::KeybindSource::Meow.meta());
+            }
+            cx.bind_keys(meow_key_bindings);
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.vim_mode = Some(false);
+                    settings.helix_mode = Some(false);
+                    settings.meow_mode = Some(true);
+                });
+            });
+        });
+        self.cx.cx.cx.run_until_parked();
     }
 
     pub fn mode(&mut self) -> Mode {

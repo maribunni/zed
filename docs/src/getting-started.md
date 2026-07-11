@@ -86,6 +86,7 @@ You can also enable familiar keybindings:
 
 - **Vim**: Enable `vim_mode` in settings. See [Vim Mode](./vim.md).
 - **Helix**: Enable `helix_mode` in settings. See [Helix Mode](./helix.md).
+- **Meow**: Enable `meow_mode` in settings. See [Meow Mode](./meow.md).
 
 ## Join the Community
 

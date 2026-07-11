@@ -19,7 +19,7 @@ use ui::{
     ToggleButtonGroup, ToggleButtonGroupSize, ToggleButtonSimple, ToggleButtonWithIcon, Tooltip,
     prelude::*,
 };
-use vim_mode_setting::VimModeSetting;
+use vim_mode_setting::ModalEditingMode;
 
 use crate::{
     ImportCursorSettings, ImportVsCodeSettings, SettingsImportState,
@@ -387,7 +387,7 @@ fn render_base_keymap_section(tab_index: &mut isize, cx: &mut App) -> impl IntoE
 }
 
 fn render_vim_mode_switch(tab_index: &mut isize, cx: &mut App) -> impl IntoElement {
-    let toggle_state = if VimModeSetting::get_global(cx).0 {
+    let toggle_state = if ModalEditingMode::active(cx) == Some(ModalEditingMode::Vim) {
         ui::ToggleState::Selected
     } else {
         ui::ToggleState::Unselected
@@ -409,6 +409,10 @@ fn render_vim_mode_switch(tab_index: &mut isize, cx: &mut App) -> impl IntoEleme
                 };
                 update_settings_file(fs.clone(), cx, move |setting, _| {
                     setting.vim_mode = Some(vim_mode);
+                    if vim_mode {
+                        setting.helix_mode = Some(false);
+                        setting.meow_mode = Some(false);
+                    }
                 });
 
                 telemetry::event!(

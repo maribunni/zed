@@ -1,13 +1,17 @@
 ---
 title: Helix Mode - Zed
-description: Helix-style keybindings and modal editing in Zed. Selection-first editing built on top of Vim mode.
+description: Helix-style keybindings and selection-first modal editing in Zed.
 ---
 
 # Helix Mode
 
 _Work in progress. Not all Helix keybindings are implemented yet._
 
-Zed's Helix mode is an emulation layer that brings Helix-style keybindings and modal editing to Zed. It builds upon Zed's [Vim mode](./vim.md), so much of the core functionality is shared. Enabling `helix_mode` will also enable `vim_mode`.
+Zed's Helix mode is an emulation layer that brings Helix-style keybindings and
+modal editing to Zed. It reuses Zed's modal editing infrastructure and parts of
+the [Vim implementation](./vim.md), but `helix_mode` and `vim_mode` are separate
+settings. Enabling one through the Settings Editor or its toggle action disables
+the other modal editing families.
 
 For a guide on Vim-related features that are also available in Helix mode, please refer to our [Vim mode documentation](./vim.md).
 

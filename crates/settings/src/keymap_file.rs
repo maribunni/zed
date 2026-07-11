@@ -1406,6 +1406,7 @@ impl<'a> KeybindUpdateTarget<'a> {
 pub enum KeybindSource {
     User,
     Vim,
+    Meow,
     Base,
     #[default]
     Default,
@@ -1415,6 +1416,7 @@ pub enum KeybindSource {
 impl KeybindSource {
     const BASE: KeyBindingMetaIndex = KeyBindingMetaIndex(KeybindSource::Base as u32);
     const DEFAULT: KeyBindingMetaIndex = KeyBindingMetaIndex(KeybindSource::Default as u32);
+    const MEOW: KeyBindingMetaIndex = KeyBindingMetaIndex(KeybindSource::Meow as u32);
     const VIM: KeyBindingMetaIndex = KeyBindingMetaIndex(KeybindSource::Vim as u32);
     const USER: KeyBindingMetaIndex = KeyBindingMetaIndex(KeybindSource::User as u32);
 
@@ -1424,6 +1426,7 @@ impl KeybindSource {
             KeybindSource::Default => "Default",
             KeybindSource::Base => "Base",
             KeybindSource::Vim => "Vim",
+            KeybindSource::Meow => "Meow",
             KeybindSource::Unknown => "Unknown",
         }
     }
@@ -1434,6 +1437,7 @@ impl KeybindSource {
             KeybindSource::Default => Self::DEFAULT,
             KeybindSource::Base => Self::BASE,
             KeybindSource::Vim => Self::VIM,
+            KeybindSource::Meow => Self::MEOW,
             KeybindSource::Unknown => KeyBindingMetaIndex(*self as u32),
         }
     }
@@ -1444,6 +1448,7 @@ impl KeybindSource {
             Self::BASE => KeybindSource::Base,
             Self::DEFAULT => KeybindSource::Default,
             Self::VIM => KeybindSource::Vim,
+            Self::MEOW => KeybindSource::Meow,
             _ => KeybindSource::Unknown,
         }
     }
@@ -1587,6 +1592,84 @@ mod tests {
     };
 
     gpui::actions!(test_keymap_file, [StringAction, InputAction]);
+
+    #[test]
+    fn test_meow_keybind_source_round_trip() {
+        let source = KeybindSource::Meow;
+
+        assert_eq!(source.name(), "Meow");
+        assert_eq!(KeybindSource::from_meta(source.meta()), source);
+        assert!(KeybindSource::Vim < source);
+        assert!(source < KeybindSource::Base);
+    }
+
+    #[test]
+    fn test_meow_keymap_contains_supported_qwerty_slice() {
+        let keymap = KeymapFile::parse(crate::meow_keymap().as_ref()).unwrap();
+        let sections = keymap.sections().collect::<Vec<_>>();
+        assert_eq!(sections.len(), 2);
+        assert_eq!(
+            sections[0].context,
+            "MeowControl && meow_mode == normal && !menu"
+        );
+        assert_eq!(sections[1].context, "meow_mode == insert");
+
+        let normal_bindings = sections[0]
+            .bindings()
+            .map(|(keystroke, action)| (keystroke.as_str(), action.to_string()))
+            .collect::<HashMap<_, _>>();
+        let expected_normal_bindings = [
+            ("h", "meow::Left"),
+            ("j", "meow::Next"),
+            ("k", "meow::Prev"),
+            ("l", "meow::Right"),
+            ("shift-h", "meow::LeftExpand"),
+            ("shift-j", "meow::NextExpand"),
+            ("shift-k", "meow::PrevExpand"),
+            ("shift-l", "meow::RightExpand"),
+            ("w", "meow::MarkWord"),
+            ("shift-w", "meow::MarkSymbol"),
+            ("e", "meow::NextWord"),
+            ("shift-e", "meow::NextSymbol"),
+            ("b", "meow::BackWord"),
+            ("shift-b", "meow::BackSymbol"),
+            ("x", "meow::Line"),
+            (";", "meow::Reverse"),
+            ("g", "meow::CancelSelection"),
+            ("z", "meow::PopSelection"),
+            ("i", "meow::Insert"),
+            ("a", "meow::Append"),
+            ("c", "meow::Change"),
+            ("shift-i", "meow::OpenAbove"),
+            ("shift-a", "meow::OpenBelow"),
+            ("d", "meow::Delete"),
+            ("shift-d", "meow::BackwardDelete"),
+            ("s", "meow::Kill"),
+            ("y", "meow::Save"),
+            ("p", "meow::Yank"),
+            ("r", "meow::Replace"),
+            ("u", "meow::Undo"),
+            ("escape", "meow::Ignore"),
+        ];
+        assert_eq!(normal_bindings.len(), expected_normal_bindings.len());
+        for (keystroke, action) in expected_normal_bindings {
+            assert_eq!(
+                normal_bindings.get(keystroke).map(String::as_str),
+                Some(action),
+                "unexpected binding for {keystroke}"
+            );
+        }
+
+        let insert_bindings = sections[1]
+            .bindings()
+            .map(|(keystroke, action)| (keystroke.as_str(), action.to_string()))
+            .collect::<HashMap<_, _>>();
+        assert_eq!(insert_bindings.len(), 1);
+        assert_eq!(
+            insert_bindings.get("escape").map(String::as_str),
+            Some("meow::InsertExit")
+        );
+    }
 
     #[test]
     fn can_deserialize_keymap_with_trailing_comma() {

@@ -37,6 +37,7 @@ use ui::{
 };
 use util::ResultExt;
 use util::rel_path::RelPath;
+use vim_mode_setting::ModalEditingMode;
 use workspace::searchable::Direction;
 use workspace::{MultiWorkspace, Workspace, WorkspaceDb, WorkspaceId};
 
@@ -51,6 +52,7 @@ pub enum Mode {
     VisualBlock,
     HelixNormal,
     HelixSelect,
+    MeowNormal,
 }
 
 impl Display for Mode {
@@ -64,6 +66,7 @@ impl Display for Mode {
             Mode::VisualBlock => write!(f, "VISUAL BLOCK"),
             Mode::HelixNormal => write!(f, "NORMAL"),
             Mode::HelixSelect => write!(f, "SELECT"),
+            Mode::MeowNormal => write!(f, "NORMAL"),
         }
     }
 }
@@ -72,7 +75,9 @@ impl Mode {
     pub fn is_visual(&self) -> bool {
         match self {
             Self::Visual | Self::VisualLine | Self::VisualBlock | Self::HelixSelect => true,
-            Self::Normal | Self::Insert | Self::Replace | Self::HelixNormal => false,
+            Self::Normal | Self::Insert | Self::Replace | Self::HelixNormal | Self::MeowNormal => {
+                false
+            }
         }
     }
 
@@ -86,7 +91,7 @@ impl Mode {
     }
 
     pub fn is_normal(&self) -> bool {
-        matches!(self, Self::Normal | Self::HelixNormal)
+        matches!(self, Self::Normal | Self::HelixNormal | Self::MeowNormal)
     }
 }
 
@@ -774,42 +779,53 @@ impl VimGlobals {
         })
         .detach();
 
-        let mut was_enabled = None;
+        let mut was_mode = None;
 
         cx.observe_global::<SettingsStore>(move |cx| {
-            let is_enabled = Vim::enabled(cx);
-            if was_enabled == Some(is_enabled) {
+            let mode = ModalEditingMode::active(cx);
+            if was_mode == Some(mode) {
                 return;
             }
-            was_enabled = Some(is_enabled);
-            if is_enabled {
-                KeyBinding::set_vim_mode(cx, true);
-                CommandPaletteFilter::update_global(cx, |filter, _| {
-                    filter.show_namespace(Vim::NAMESPACE);
-                });
-                GlobalCommandPaletteInterceptor::set(cx, command_interceptor);
-                for window in cx.windows() {
-                    if let Some(multi_workspace) = window.downcast::<MultiWorkspace>() {
-                        multi_workspace
-                            .update(cx, |multi_workspace, _, cx| {
-                                for workspace in multi_workspace.workspaces() {
-                                    workspace.update(cx, |workspace, cx| {
-                                        Vim::update_globals(cx, |globals, cx| {
-                                            globals.register_workspace(workspace, cx)
+            was_mode = Some(mode);
+            KeyBinding::set_vim_mode(cx, mode.is_some());
+            *Vim::globals(cx) = VimGlobals::default();
+            match mode {
+                Some(ModalEditingMode::Vim | ModalEditingMode::Helix) => {
+                    CommandPaletteFilter::update_global(cx, |filter, _| {
+                        filter.show_namespace(Vim::NAMESPACE);
+                        filter.hide_namespace(crate::meow::NAMESPACE);
+                    });
+                    GlobalCommandPaletteInterceptor::set(cx, command_interceptor);
+                    for window in cx.windows() {
+                        if let Some(multi_workspace) = window.downcast::<MultiWorkspace>() {
+                            multi_workspace
+                                .update(cx, |multi_workspace, _, cx| {
+                                    for workspace in multi_workspace.workspaces() {
+                                        workspace.update(cx, |workspace, cx| {
+                                            Vim::update_globals(cx, |globals, cx| {
+                                                globals.register_workspace(workspace, cx)
+                                            });
                                         });
-                                    });
-                                }
-                            })
-                            .ok();
+                                    }
+                                })
+                                .ok();
+                        }
                     }
                 }
-            } else {
-                KeyBinding::set_vim_mode(cx, false);
-                *Vim::globals(cx) = VimGlobals::default();
-                GlobalCommandPaletteInterceptor::clear(cx);
-                CommandPaletteFilter::update_global(cx, |filter, _| {
-                    filter.hide_namespace(Vim::NAMESPACE);
-                });
+                Some(ModalEditingMode::Meow) => {
+                    GlobalCommandPaletteInterceptor::clear(cx);
+                    CommandPaletteFilter::update_global(cx, |filter, _| {
+                        filter.hide_namespace(Vim::NAMESPACE);
+                        filter.show_namespace(crate::meow::NAMESPACE);
+                    });
+                }
+                None => {
+                    GlobalCommandPaletteInterceptor::clear(cx);
+                    CommandPaletteFilter::update_global(cx, |filter, _| {
+                        filter.hide_namespace(Vim::NAMESPACE);
+                        filter.hide_namespace(crate::meow::NAMESPACE);
+                    });
+                }
             }
         })
         .detach();

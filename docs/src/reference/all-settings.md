@@ -2569,7 +2569,7 @@ Example:
 
 ## Helix Mode
 
-- Description: Whether or not to enable Helix mode. Enabling `helix_mode` also enables `vim_mode`. See the [Helix documentation](../helix.md) for more details.
+- Description: Whether or not to enable Helix mode. See the [Helix documentation](../helix.md) for more details.
 - Setting: `helix_mode`
 - Default: `false`
 
@@ -3110,6 +3110,16 @@ Configuration for various AI model providers including API URLs and authenticati
 **Options**
 
 Positive `integer` values or `null` for unlimited tabs
+
+## Meow Mode
+
+- Description: Whether or not to enable Meow mode. See the [Meow documentation](../meow.md) for more details.
+- Setting: `meow_mode`
+- Default: `false`
+
+**Options**
+
+`boolean` values
 
 ## Middle Click Paste (Linux only)
 

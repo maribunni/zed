@@ -710,7 +710,7 @@ impl Vim {
                         return;
                     }
                 }
-                Mode::HelixNormal | Mode::HelixSelect => {}
+                Mode::HelixNormal | Mode::HelixSelect | Mode::MeowNormal => {}
             }
         }
 
@@ -746,6 +746,7 @@ impl Vim {
 
             Mode::HelixNormal => self.helix_normal_motion(motion, count, window, cx),
             Mode::HelixSelect => self.helix_select_motion(motion, count, window, cx),
+            Mode::MeowNormal => {}
         }
         self.clear_operator(window, cx);
         if let Some(operator) = waiting_operator {
@@ -1816,7 +1817,7 @@ pub(crate) fn next_subword_end(
     )
 }
 
-fn previous_word_start(
+pub(crate) fn previous_word_start(
     map: &DisplaySnapshot,
     mut point: DisplayPoint,
     ignore_punctuation: bool,
@@ -1942,7 +1943,7 @@ fn next_subword_start(
     point
 }
 
-fn previous_subword_start(
+pub(crate) fn previous_subword_start(
     map: &DisplaySnapshot,
     mut point: DisplayPoint,
     ignore_punctuation: bool,

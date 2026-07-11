@@ -69,9 +69,10 @@ use rope::Rope;
 use search::project_search::ProjectSearchBar;
 use settings::{
     BaseKeymap, DEFAULT_KEYMAP_PATH, DefaultOpenBehavior, InvalidSettingsError, KeybindSource,
-    KeymapFile, KeymapFileLoadResult, MigrationStatus, SPECIFIC_OVERRIDES_KEYMAP_PATH, Settings,
-    SettingsFile, SettingsStore, VIM_KEYMAP_PATH, initial_local_debug_tasks_content,
-    initial_project_settings_content, initial_tasks_content, update_settings_file,
+    KeymapFile, KeymapFileLoadResult, MEOW_KEYMAP_PATH, MigrationStatus,
+    SPECIFIC_OVERRIDES_KEYMAP_PATH, Settings, SettingsFile, SettingsStore, VIM_KEYMAP_PATH,
+    initial_local_debug_tasks_content, initial_project_settings_content, initial_tasks_content,
+    update_settings_file,
 };
 use sidebar::Sidebar;
 #[cfg(debug_assertions)]
@@ -91,7 +92,7 @@ use util::markdown::MarkdownString;
 use util::rel_path::RelPath;
 use util::{ResultExt, asset_str, maybe};
 use uuid::Uuid;
-use vim_mode_setting::VimModeSetting;
+use vim_mode_setting::ModalEditingMode;
 use workspace::notifications::{NotificationId, dismiss_app_notification, show_app_notification};
 
 use workspace::{
@@ -2042,24 +2043,20 @@ pub fn handle_keymap_file_changes(
     let (base_keymap_tx, mut base_keymap_rx) = mpsc::unbounded();
     let (keyboard_layout_tx, mut keyboard_layout_rx) = mpsc::unbounded();
     let mut old_base_keymap = *BaseKeymap::get_global(cx);
-    let mut old_vim_enabled = VimModeSetting::get_global(cx).0;
-    let mut old_helix_enabled = vim_mode_setting::HelixModeSetting::get_global(cx).0;
+    let mut old_modal_editing_mode = ModalEditingMode::active(cx);
     let mut old_disable_ai = DisableAiSettings::get_global(cx).disable_ai;
 
     cx.observe_global::<SettingsStore>(move |cx| {
         let new_base_keymap = *BaseKeymap::get_global(cx);
-        let new_vim_enabled = VimModeSetting::get_global(cx).0;
-        let new_helix_enabled = vim_mode_setting::HelixModeSetting::get_global(cx).0;
+        let new_modal_editing_mode = ModalEditingMode::active(cx);
         let new_disable_ai = DisableAiSettings::get_global(cx).disable_ai;
 
         if new_base_keymap != old_base_keymap
-            || new_vim_enabled != old_vim_enabled
-            || new_helix_enabled != old_helix_enabled
+            || new_modal_editing_mode != old_modal_editing_mode
             || new_disable_ai != old_disable_ai
         {
             old_base_keymap = new_base_keymap;
-            old_vim_enabled = new_vim_enabled;
-            old_helix_enabled = new_helix_enabled;
+            old_modal_editing_mode = new_modal_editing_mode;
             old_disable_ai = new_disable_ai;
 
             base_keymap_tx.unbounded_send(()).unwrap();
@@ -2261,11 +2258,20 @@ pub fn load_default_keymap(cx: &mut App) {
         ));
     }
 
-    if VimModeSetting::get_global(cx).0 || vim_mode_setting::HelixModeSetting::get_global(cx).0 {
-        cx.bind_keys(filter_disabled_ai_bindings(
-            KeymapFile::load_asset(VIM_KEYMAP_PATH, Some(KeybindSource::Vim), cx).unwrap(),
-            cx,
-        ));
+    match ModalEditingMode::active(cx) {
+        Some(ModalEditingMode::Meow) => {
+            cx.bind_keys(filter_disabled_ai_bindings(
+                KeymapFile::load_asset(MEOW_KEYMAP_PATH, Some(KeybindSource::Meow), cx).unwrap(),
+                cx,
+            ));
+        }
+        Some(ModalEditingMode::Vim | ModalEditingMode::Helix) => {
+            cx.bind_keys(filter_disabled_ai_bindings(
+                KeymapFile::load_asset(VIM_KEYMAP_PATH, Some(KeybindSource::Vim), cx).unwrap(),
+                cx,
+            ));
+        }
+        None => {}
     }
 
     cx.bind_keys(
@@ -5844,6 +5850,67 @@ mod tests {
         cx.run_until_parked();
 
         // If this panics, the test has failed
+    }
+
+    #[gpui::test]
+    async fn test_meow_keymap_hot_reload(cx: &mut gpui::TestAppContext) {
+        let executor = cx.executor();
+        let app_state = init_keymap_test(cx);
+        app_state
+            .fs
+            .save("/keymap.json".as_ref(), &"[]".into(), Default::default())
+            .await
+            .unwrap();
+
+        cx.update(|cx| {
+            let (keymap_rx, keymap_watcher) = watch_config_file(
+                &executor,
+                app_state.fs.clone(),
+                PathBuf::from("/keymap.json"),
+            );
+            handle_keymap_file_changes(keymap_rx, keymap_watcher, cx);
+        });
+        executor.run_until_parked();
+
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |settings_store, cx| {
+                settings_store.update_user_settings(cx, |settings| {
+                    settings.vim_mode = Some(true);
+                    settings.helix_mode = Some(true);
+                    settings.meow_mode = Some(true);
+                });
+            });
+        });
+        executor.run_until_parked();
+        cx.update(|cx| {
+            let sources = cx
+                .key_bindings()
+                .borrow()
+                .bindings()
+                .filter_map(|binding| binding.meta().map(KeybindSource::from_meta))
+                .collect::<Vec<_>>();
+            assert!(sources.contains(&KeybindSource::Meow));
+            assert!(!sources.contains(&KeybindSource::Vim));
+        });
+
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |settings_store, cx| {
+                settings_store.update_user_settings(cx, |settings| {
+                    settings.meow_mode = Some(false);
+                });
+            });
+        });
+        executor.run_until_parked();
+        cx.update(|cx| {
+            let sources = cx
+                .key_bindings()
+                .borrow()
+                .bindings()
+                .filter_map(|binding| binding.meta().map(KeybindSource::from_meta))
+                .collect::<Vec<_>>();
+            assert!(sources.contains(&KeybindSource::Vim));
+            assert!(!sources.contains(&KeybindSource::Meow));
+        });
     }
 
     #[gpui::test]

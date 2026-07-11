@@ -155,6 +155,12 @@ pub fn vim_keymap() -> Cow<'static, str> {
     asset_str::<SettingsAssets>(VIM_KEYMAP_PATH)
 }
 
+pub const MEOW_KEYMAP_PATH: &str = "keymaps/meow.json";
+
+pub fn meow_keymap() -> Cow<'static, str> {
+    asset_str::<SettingsAssets>(MEOW_KEYMAP_PATH)
+}
+
 /// Specific keybinding overrides. Loaded after the base keymap so they win over
 /// conflicting base-keymap (and default `Editor`) bindings for the same chords,
 /// while still allowing user keymaps (loaded last) to override them. Shared

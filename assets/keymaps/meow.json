@@ -1,0 +1,44 @@
+[
+  {
+    "context": "MeowControl && meow_mode == normal && !menu",
+    "bindings": {
+      "h": "meow::Left",
+      "j": "meow::Next",
+      "k": "meow::Prev",
+      "l": "meow::Right",
+      "shift-h": "meow::LeftExpand",
+      "shift-j": "meow::NextExpand",
+      "shift-k": "meow::PrevExpand",
+      "shift-l": "meow::RightExpand",
+      "w": "meow::MarkWord",
+      "shift-w": "meow::MarkSymbol",
+      "e": "meow::NextWord",
+      "shift-e": "meow::NextSymbol",
+      "b": "meow::BackWord",
+      "shift-b": "meow::BackSymbol",
+      "x": "meow::Line",
+      ";": "meow::Reverse",
+      "g": "meow::CancelSelection",
+      "z": "meow::PopSelection",
+      "i": "meow::Insert",
+      "a": "meow::Append",
+      "c": "meow::Change",
+      "shift-i": "meow::OpenAbove",
+      "shift-a": "meow::OpenBelow",
+      "d": "meow::Delete",
+      "shift-d": "meow::BackwardDelete",
+      "s": "meow::Kill",
+      "y": "meow::Save",
+      "p": "meow::Yank",
+      "r": "meow::Replace",
+      "u": "meow::Undo",
+      "escape": "meow::Ignore"
+    }
+  },
+  {
+    "context": "meow_mode == insert",
+    "bindings": {
+      "escape": "meow::InsertExit"
+    }
+  }
+]

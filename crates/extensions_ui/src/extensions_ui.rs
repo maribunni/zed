@@ -33,7 +33,7 @@ use ui::{
     Tooltip, WithScrollbar, prelude::*,
 };
 use util::ResultExt;
-use vim_mode_setting::VimModeSetting;
+use vim_mode_setting::ModalEditingMode;
 use workspace::{
     Workspace,
     item::{Item, ItemEvent},
@@ -1596,7 +1596,9 @@ impl ExtensionsPage {
                                             .child(
                                                 Switch::new(
                                                     "enable-vim",
-                                                    if VimModeSetting::get_global(cx).0 {
+                                                    if ModalEditingMode::active(cx)
+                                                        == Some(ModalEditingMode::Vim)
+                                                    {
                                                         ui::ToggleState::Selected
                                                     } else {
                                                         ui::ToggleState::Unselected
@@ -1612,7 +1614,12 @@ impl ExtensionsPage {
                                                             selection,
                                                             cx,
                                                             |setting, value| {
-                                                                setting.vim_mode = Some(value)
+                                                                setting.vim_mode = Some(value);
+                                                                if value {
+                                                                    setting.helix_mode =
+                                                                        Some(false);
+                                                                    setting.meow_mode = Some(false);
+                                                                }
                                                             },
                                                         );
                                                     },

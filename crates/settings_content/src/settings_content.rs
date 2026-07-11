@@ -188,6 +188,11 @@ pub struct SettingsContent {
     /// Default: false
     pub helix_mode: Option<bool>,
 
+    /// Whether or not to enable Meow mode.
+    ///
+    /// Default: false
+    pub meow_mode: Option<bool>,
+
     /// Determines when the mouse cursor should be hidden in response to
     /// keyboard input. Applies globally across all input surfaces (editors,
     /// terminals, palettes, etc.).

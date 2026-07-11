@@ -234,6 +234,7 @@ struct SourceFilters {
     user: bool,
     zed_defaults: bool,
     vim_defaults: bool,
+    meow_defaults: bool,
 }
 
 impl SourceFilters {
@@ -241,6 +242,7 @@ impl SourceFilters {
         match source {
             Some(KeybindSource::User) => self.user,
             Some(KeybindSource::Vim) => self.vim_defaults,
+            Some(KeybindSource::Meow) => self.meow_defaults,
             Some(KeybindSource::Base | KeybindSource::Default | KeybindSource::Unknown) | None => {
                 self.zed_defaults
             }
@@ -604,6 +606,7 @@ impl KeymapEditor {
                 user: true,
                 zed_defaults: true,
                 vim_defaults: true,
+                meow_defaults: true,
             },
             show_no_action_bindings: true,
             search_mode: SearchMode::default(),
@@ -1519,6 +1522,11 @@ impl KeymapEditor {
         self.on_query_changed(cx);
     }
 
+    fn toggle_meow_defaults_filter(&mut self, cx: &mut Context<Self>) {
+        self.source_filters.meow_defaults = !self.source_filters.meow_defaults;
+        self.on_query_changed(cx);
+    }
+
     fn set_filter_state(&mut self, filter_state: FilterState, cx: &mut Context<Self>) {
         if self.filter_state != filter_state {
             self.filter_state = filter_state;
@@ -1666,6 +1674,16 @@ impl KeymapEditor {
                                 &keymap_editor,
                                 Some(|editor, cx| {
                                     editor.toggle_vim_defaults_filter(cx);
+                                }),
+                            ))
+                            .map(add_filter(
+                                "Meow",
+                                source_filters.meow_defaults,
+                                None,
+                                &focus_handle,
+                                &keymap_editor,
+                                Some(|editor, cx| {
+                                    editor.toggle_meow_defaults_filter(cx);
                                 }),
                             ));
                         menu
@@ -2196,7 +2214,7 @@ impl Render for KeymapEditor {
                                             .cloned()
                                             .unwrap_or_default()
                                             .into_any_element(),
-                                        |binding| ui::KeyBinding::from_keystrokes(binding.keystrokes.clone(), binding.source == KeybindSource::Vim).into_any_element()
+                                        |binding| ui::KeyBinding::from_keystrokes(binding.keystrokes.clone(), matches!(binding.source, KeybindSource::Vim | KeybindSource::Meow)).into_any_element()
                                     );
 
                                     let action_arguments = match binding.action().arguments.clone()
@@ -2324,6 +2342,7 @@ impl Render for KeymapEditor {
                                                     match conflict.override_source {
                                                         KeybindSource::User  => Some("your keymap"),
                                                         KeybindSource::Vim => Some("the vim keymap"),
+                                                        KeybindSource::Meow => Some("the Meow keymap"),
                                                         KeybindSource::Base => Some("your base keymap"),
                                                         _ => {
                                                             log::error!("Unexpected override from the {} keymap", conflict.override_source.name());
@@ -3742,6 +3761,7 @@ fn collect_contexts_from_assets() -> Vec<SharedString> {
     let mut keymap_assets = vec![
         util::asset_str::<SettingsAssets>(settings::DEFAULT_KEYMAP_PATH),
         util::asset_str::<SettingsAssets>(settings::VIM_KEYMAP_PATH),
+        util::asset_str::<SettingsAssets>(settings::MEOW_KEYMAP_PATH),
     ];
     keymap_assets.extend(
         BaseKeymap::OPTIONS
@@ -4034,6 +4054,37 @@ mod tests {
     use serde_json::json;
     use settings::KeymapFileLoadResult;
     use workspace::{AppState, MultiWorkspace};
+
+    #[test]
+    fn test_meow_source_filter_is_independent() {
+        let filters = SourceFilters {
+            user: false,
+            zed_defaults: false,
+            vim_defaults: false,
+            meow_defaults: true,
+        };
+
+        assert!(filters.allows(Some(KeybindSource::Meow)));
+        assert!(!filters.allows(Some(KeybindSource::Vim)));
+        assert!(!filters.allows(Some(KeybindSource::Default)));
+        assert!(!filters.allows(Some(KeybindSource::User)));
+    }
+
+    #[test]
+    fn test_meow_control_context_is_collected_from_assets() {
+        let contexts = collect_contexts_from_assets();
+
+        assert!(
+            contexts
+                .iter()
+                .any(|context| context.as_ref() == "MeowControl")
+        );
+        assert!(
+            contexts
+                .iter()
+                .any(|context| context.as_ref() == "meow_mode")
+        );
+    }
 
     async fn reload_keymap_from_file(fs: &Arc<FakeFs>, cx: &mut TestAppContext) {
         let content = fs.load(paths::keymap_file().as_path()).await.unwrap();
