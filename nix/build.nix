@@ -81,6 +81,41 @@ let
 
   craneLib = crane.overrideToolchain rustToolchain;
   gpu-lib = if withGLES then libglvnd else vulkan-loader;
+
+  # Packaging-only native build inputs. These are appended only to the final
+  # packaged derivation (see buildPackage below). They must not appear in
+  # commonArgs because commonArgs is reused by:
+  # - craneLib.buildDepsOnly (for cargoArtifacts)
+  # - docs-preprocessor in the dev shell
+  # - dev shells via inputsFrom on the final zed-editor package
+  # Including cargo-bundle here caused nix develop / direnv to fail when its
+  # vendored crate sources (e.g. cc 1.0.50) could not be fetched.
+  darwinPackageTools = lib.optionals stdenv.hostPlatform.isDarwin [
+    (cargo-bundle.overrideAttrs (
+      new: old: {
+        version = "0.6.1-zed";
+        src = fetchFromGitHub {
+          owner = "zed-industries";
+          repo = "cargo-bundle";
+          rev = "2be2669972dff3ddd4daf89a2cb29d2d06cad7c7";
+          hash = "sha256-cSvW0ND148AGdIGWg/ku0yIacVgW+9f1Nsi+kAQxVrI=";
+        };
+        cargoHash = "sha256-urn+A3yuw2uAO4HGmvQnKvWtHqvG9KHxNCCWTiytE4k=";
+
+        # NOTE: can drop once upstream uses `finalAttrs` here:
+        # https://github.com/NixOS/nixpkgs/blob/10214747f5e6e7cb5b9bdf9e018a3c7b3032f5af/pkgs/build-support/rust/build-rust-package/default.nix#L104
+        #
+        # See (for context): https://github.com/NixOS/nixpkgs/pull/382550
+        cargoDeps = rustPlatform.fetchCargoVendor {
+          inherit (new) src;
+          hash = new.cargoHash;
+          patches = new.cargoPatches or [ ];
+          name = new.cargoDepsName or new.finalPackage.name;
+        };
+      }
+    ))
+  ];
+
   commonArgs =
     let
       zedCargoLock = builtins.fromTOML (builtins.readFile ../crates/zed/Cargo.toml);
@@ -137,33 +172,14 @@ let
         rustPlatform.bindgenHook
       ]
       ++ lib.optionals stdenv'.hostPlatform.isLinux [ makeWrapper ]
-      ++ lib.optionals stdenv'.hostPlatform.isDarwin [
-        # Provides `ld64.lld` for clang's `-fuse-ld=lld`.
-        lld
-        (cargo-bundle.overrideAttrs (
-          new: old: {
-            version = "0.6.1-zed";
-            src = fetchFromGitHub {
-              owner = "zed-industries";
-              repo = "cargo-bundle";
-              rev = "2be2669972dff3ddd4daf89a2cb29d2d06cad7c7";
-              hash = "sha256-cSvW0ND148AGdIGWg/ku0yIacVgW+9f1Nsi+kAQxVrI=";
-            };
-            cargoHash = "sha256-urn+A3yuw2uAO4HGmvQnKvWtHqvG9KHxNCCWTiytE4k=";
-
-            # NOTE: can drop once upstream uses `finalAttrs` here:
-            # https://github.com/NixOS/nixpkgs/blob/10214747f5e6e7cb5b9bdf9e018a3c7b3032f5af/pkgs/build-support/rust/build-rust-package/default.nix#L104
-            #
-            # See (for context): https://github.com/NixOS/nixpkgs/pull/382550
-            cargoDeps = rustPlatform.fetchCargoVendor {
-              inherit (new) src;
-              hash = new.cargoHash;
-              patches = new.cargoPatches or [ ];
-              name = new.cargoDepsName or new.finalPackage.name;
-            };
-          }
-        ))
-      ];
+      # lld is needed on Darwin to link the final binary (see NIX_CFLAGS_LINK below).
+      # cargo-bundle is deliberately omitted here: it is only used during the
+      # installPhase to produce the .app bundle. Keeping it out of commonArgs
+      # prevents buildDepsOnly, the docs preprocessor, and dev shells (via
+      # inputsFrom) from depending on its vendoring step, which has historically
+      # caused "nix develop" / direnv to fail with 403s fetching old crates when
+      # not present in cache.
+      ++ lib.optionals stdenv'.hostPlatform.isDarwin [ lld ];
 
       buildInputs = [
         curl
@@ -310,6 +326,11 @@ in
 craneLib.buildPackage (
   lib.recursiveUpdate commonArgs {
     inherit cargoArtifacts;
+
+    # Packaging-only tools (e.g. cargo-bundle for `cargo bundle` in the installPhase)
+    # are added here, not in commonArgs. This keeps dev shells, buildDepsOnly, and
+    # the docs preprocessor from depending on them.
+    nativeBuildInputs = commonArgs.nativeBuildInputs ++ darwinPackageTools;
 
     # Expose the crane builder and shared arguments so other derivations (e.g.
     # the docs preprocessor in the devshell) can build sibling workspace crates

@@ -1,12 +1,28 @@
 { inputs, ... }:
 {
   perSystem =
-    { pkgs, system, ... }:
+    { pkgs, lib, system, ... }:
     let
       # NOTE: Duplicated because this is in a separate flake-parts partition
       # than ./packages.nix
       mkZed = import ../toolchain.nix { inherit inputs; };
       zed-editor = mkZed pkgs;
+
+      # A version of the editor package used only for constructing the dev shell
+      # and related tooling. We strip packaging-only nativeBuildInputs (notably
+      # the pinned cargo-bundle fork) so that entering the shell via `nix develop`
+      # or direnv does not force realization of their vendoring derivations.
+      # Those tools are only needed when actually building the final distributable
+      # (see darwinPackageTools + installPhase in build.nix).
+      zed-editor-for-dev = zed-editor.overrideAttrs (old: {
+        nativeBuildInputs = lib.filter (
+          d:
+          !(
+            lib.hasInfix "cargo-bundle" (d.name or "")
+            || lib.hasInfix "cargo-bundle" (d.pname or "")
+          )
+        ) (old.nativeBuildInputs or []);
+      });
 
       # mdBook pinned to 0.4.40 via a dedicated nixpkgs input, because the docs
       # rely on behavior that newer mdBook releases break (see
@@ -29,6 +45,16 @@
           pname = "zed-docs-preprocessor";
           cargoExtraArgs = "-p docs_preprocessor --locked";
           dontUseCmakeConfigure = true;
+          # Ensure packaging-only tools (cargo-bundle etc.) are not pulled in even
+          # if commonArgs evolves. The preprocessor only needs the compilation
+          # toolchain and shared vendor artifacts.
+          nativeBuildInputs = lib.filter (
+            d:
+            !(
+              lib.hasInfix "cargo-bundle" (d.name or "")
+              || lib.hasInfix "cargo-bundle" (d.pname or "")
+            )
+          ) (zed-editor.passthru.commonArgs.nativeBuildInputs or []);
           meta = {
             description = "mdBook preprocessor and postprocessor for the Zed docs";
             mainProgram = "docs_preprocessor";
@@ -61,9 +87,9 @@
       };
     in
     {
-      devShells.default = (pkgs.mkShell.override { inherit (zed-editor) stdenv; }) {
+      devShells.default = (pkgs.mkShell.override { inherit (zed-editor-for-dev) stdenv; }) {
         name = "zed-editor-dev";
-        inputsFrom = [ zed-editor ];
+        inputsFrom = [ zed-editor-for-dev ];
 
         packages =
           with pkgs;
