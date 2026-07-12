@@ -1,4 +1,4 @@
-use crate::{Vim, object::Object, state::Mode};
+use crate::{Vim, state::Mode};
 use editor::{
     Anchor, DisplayPoint, Editor, SelectionEffects,
     actions::{NewlineAbove, NewlineBelow, Undo as EditorUndo},
@@ -6,7 +6,8 @@ use editor::{
     movement,
 };
 use gpui::{App, ClipboardItem, Context, Window, actions};
-use language::{Selection, SelectionGoal};
+use language::{CharClassifier, CharKind, Selection, SelectionGoal};
+use multi_buffer::{MultiBufferOffset, MultiBufferSnapshot};
 
 actions!(
     meow,
@@ -398,7 +399,8 @@ impl Vim {
             );
         } else {
             let mut new_selection = new_selection;
-            new_selection.collapse_to(new_selection.head(), SelectionGoal::None);
+            let goal = new_selection.goal;
+            new_selection.collapse_to(new_selection.head(), goal);
             self.meow_set_selection(new_selection, None, window, cx);
         }
     }
@@ -413,20 +415,17 @@ impl Vim {
         let Some(Some(new_selection)) = self.update_editor(cx, |_, editor, cx| {
             let map = editor.display_snapshot(cx);
             let display_selection = selection.map(|anchor| anchor.to_display_point(&map));
-            let object = meow_object(kind)?;
-            let range = object
-                .helix_range(&map, display_selection.clone(), false)
-                .ok()??;
-            let range = trim_whitespace_range(&map, range);
+            let snapshot = map.buffer_snapshot();
+            let head = snapshot.point_to_offset(display_selection.head().to_point(&map));
+            let bounds = thing_bounds(snapshot, head, kind)?;
+            let start = snapshot.offset_to_point(bounds.start).to_display_point(&map);
+            let end = snapshot.offset_to_point(bounds.end).to_display_point(&map);
             let mut new_selection = display_selection;
-            new_selection.set_head_tail(range.end, range.start, SelectionGoal::None);
+            new_selection.set_head_tail(end, start, SelectionGoal::None);
             Some(anchor_selection(&map, new_selection))
         }) else {
             return;
         };
-        if anchor_selection_is_empty(&new_selection) {
-            return;
-        }
         self.meow_install_selection(
             selection,
             new_selection,
@@ -453,32 +452,53 @@ impl Vim {
         let Some(selection) = self.meow_prepare_selection(window, cx) else {
             return;
         };
-        let continuing =
-            self.meow.current.as_ref().is_some_and(|current| {
-                current.metadata.kind == kind && current.metadata.expandable
-            });
+        let kind_matches = self
+            .meow
+            .current
+            .as_ref()
+            .is_some_and(|current| current.metadata.kind == kind);
+        let continuing = kind_matches
+            && self
+                .meow
+                .current
+                .as_ref()
+                .is_some_and(|current| current.metadata.expandable);
         let Some(Some(new_selection)) = self.update_editor(cx, |_, editor, cx| {
             let map = editor.display_snapshot(cx);
             let mut display_selection = selection.map(|anchor| anchor.to_display_point(&map));
-            if continuing {
-                if display_selection.reversed == forward {
-                    display_selection.reversed = !display_selection.reversed;
-                }
+            if continuing && display_selection.reversed == forward {
+                display_selection.reversed = !display_selection.reversed;
+            }
+            let snapshot = map.buffer_snapshot();
+            let head = snapshot.point_to_offset(display_selection.head().to_point(&map));
+            let destination = if forward {
+                next_thing_end(snapshot, head, kind)?
             } else {
-                display_selection.collapse_to(display_selection.head(), SelectionGoal::None);
+                prev_thing_start(snapshot, head, kind)?
+            };
+            let new_head = snapshot.offset_to_point(destination).to_display_point(&map);
+            if continuing {
+                display_selection.set_head(new_head, SelectionGoal::None);
+            } else {
+                let tail = fix_selection_tail(snapshot, head, destination, kind, forward);
+                let tail = snapshot.offset_to_point(tail).to_display_point(&map);
+                display_selection.set_head_tail(new_head, tail, SelectionGoal::None);
             }
-            let head = display_selection.head();
-            let new_head = word_boundary(&map, head, kind, forward);
-            if new_head == head {
-                return None;
-            }
-            display_selection.set_head(new_head, SelectionGoal::None);
             Some(anchor_selection(&map, display_selection))
         }) else {
             return;
         };
+        // Like Meow's `meow--cancel-selection` in `meow-next-thing`: a selection of a
+        // different type doesn't stack onto the history, it replaces it with the caret
+        // the new selection started from.
+        let mut previous = selection;
+        if !kind_matches {
+            self.meow.history.clear();
+            self.meow.current = None;
+            previous.collapse_to(previous.head(), SelectionGoal::None);
+        }
         self.meow_install_selection(
-            selection,
+            previous,
             new_selection,
             MeowSelectionMetadata {
                 kind,
@@ -556,7 +576,7 @@ impl Vim {
         if anchor_selection_is_empty(&selection) && self.meow.current.is_none() {
             return;
         }
-        let mut reversed = selection.clone();
+        let mut reversed = selection;
         reverse_anchor_selection(&mut reversed);
         let metadata = self.meow.current.as_ref().map(|current| current.metadata);
         self.meow_set_selection(reversed, metadata, window, cx);
@@ -947,33 +967,14 @@ impl Vim {
 
     fn meow_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.meow_cancel_selection(window, cx);
-        let caret_point = self.update_editor(cx, |_, editor, cx| {
-            let map = editor.display_snapshot(cx);
-            editor
-                .selections
-                .newest_anchor()
-                .head()
-                .to_display_point(&map)
-                .to_point(&map)
-        });
         self.update_editor(cx, |_, editor, cx| {
             editor.undo(&EditorUndo, window, cx);
         });
-        if let Some(caret_point) = caret_point
-            && let Some(mut selection) =
-                self.update_editor(cx, |_, editor, _| editor.selections.newest_anchor().clone())
+        // Like Emacs undo, the caret follows the undone edit instead of staying put.
+        if let Some(mut selection) =
+            self.update_editor(cx, |_, editor, _| editor.selections.newest_anchor().clone())
         {
-            let caret = self.update_editor(cx, |_, editor, cx| {
-                editor
-                    .buffer()
-                    .read(cx)
-                    .snapshot(cx)
-                    .anchor_before(caret_point)
-            });
-            let Some(caret) = caret else {
-                return;
-            };
-            selection.collapse_to(caret, SelectionGoal::None);
+            selection.collapse_to(selection.head(), SelectionGoal::None);
             self.meow_set_selection(selection, None, window, cx);
         }
     }
@@ -1052,74 +1053,150 @@ fn anchor_selection(
     selection.map(|point| map.buffer_snapshot().anchor_before(point.to_point(map)))
 }
 
-fn meow_object(kind: MeowSelectionKind) -> Option<Object> {
+// Boundaries follow the Emacs standard syntax table (`init_syntax_once` in Emacs'
+// syntax.c): a word is a run of word-syntax characters (alphanumerics plus `$` and
+// `%`), so it splits at `_`, `-`, and punctuation but not at camelCase humps. A
+// symbol additionally spans the table's symbol constituents (`_-+*/&|<>=`) and, as a
+// stand-in for major-mode syntax tables, the language's extra word characters.
+const EMACS_SYMBOL_CONSTITUENTS: &[char] = &['_', '-', '+', '*', '/', '&', '|', '<', '>', '='];
+
+fn is_word_char(character: char) -> bool {
+    character.is_alphanumeric() || character == '$' || character == '%'
+}
+
+fn is_symbol_char(classifier: &CharClassifier, character: char) -> bool {
+    is_word_char(character)
+        || EMACS_SYMBOL_CONSTITUENTS.contains(&character)
+        || classifier.kind(character) == CharKind::Word
+}
+
+fn is_thing_char(classifier: &CharClassifier, kind: MeowSelectionKind, character: char) -> bool {
     match kind {
-        MeowSelectionKind::Word => Some(Object::Subword {
-            ignore_punctuation: false,
-        }),
-        MeowSelectionKind::Symbol => Some(Object::Word {
-            ignore_punctuation: false,
-        }),
-        MeowSelectionKind::Char | MeowSelectionKind::Line | MeowSelectionKind::Transient => None,
+        MeowSelectionKind::Word => is_word_char(character),
+        MeowSelectionKind::Symbol => is_symbol_char(classifier, character),
+        MeowSelectionKind::Char | MeowSelectionKind::Line | MeowSelectionKind::Transient => false,
     }
 }
 
-fn word_boundary(
-    map: &DisplaySnapshot,
-    point: DisplayPoint,
+/// The end of the next word or symbol, skipping any non-matching characters
+/// (including punctuation) first, like Emacs `forward-word` / `forward-symbol`.
+fn next_thing_end(
+    snapshot: &MultiBufferSnapshot,
+    offset: MultiBufferOffset,
+    kind: MeowSelectionKind,
+) -> Option<MultiBufferOffset> {
+    let classifier = snapshot.char_classifier_at(offset);
+    let mut end = offset;
+    let mut in_thing = false;
+    for character in snapshot.chars_at(offset) {
+        let is_thing = is_thing_char(&classifier, kind, character);
+        if in_thing && !is_thing {
+            break;
+        }
+        end += character.len_utf8();
+        in_thing |= is_thing;
+    }
+    in_thing.then_some(end)
+}
+
+/// The start of the previous word or symbol, mirroring [`next_thing_end`].
+fn prev_thing_start(
+    snapshot: &MultiBufferSnapshot,
+    offset: MultiBufferOffset,
+    kind: MeowSelectionKind,
+) -> Option<MultiBufferOffset> {
+    let classifier = snapshot.char_classifier_at(offset);
+    let mut start = offset;
+    let mut in_thing = false;
+    for character in snapshot.reversed_chars_at(offset) {
+        let is_thing = is_thing_char(&classifier, kind, character);
+        if in_thing && !is_thing {
+            break;
+        }
+        start -= character.len_utf8();
+        in_thing |= is_thing;
+    }
+    in_thing.then_some(start)
+}
+
+/// The word or symbol containing `offset`, or ending exactly at it, like Emacs
+/// `bounds-of-thing-at-point`. Returns `None` on whitespace or punctuation.
+fn thing_bounds(
+    snapshot: &MultiBufferSnapshot,
+    offset: MultiBufferOffset,
+    kind: MeowSelectionKind,
+) -> Option<std::ops::Range<MultiBufferOffset>> {
+    let classifier = snapshot.char_classifier_at(offset);
+    let mut start = offset;
+    for character in snapshot.reversed_chars_at(offset) {
+        if is_thing_char(&classifier, kind, character) {
+            start -= character.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let mut end = offset;
+    for character in snapshot.chars_at(offset) {
+        if is_thing_char(&classifier, kind, character) {
+            end += character.len_utf8();
+        } else {
+            break;
+        }
+    }
+    (start < end).then_some(start..end)
+}
+
+/// Where a fresh (non-expanding) word or symbol selection starts, like Meow's
+/// `meow--fix-thing-selection-mark`: the tail is clamped to the near boundary of the
+/// destination thing, then extended back toward `origin` over whitespace, word, and
+/// symbol characters. Punctuation between `origin` and the thing is never included.
+fn fix_selection_tail(
+    snapshot: &MultiBufferSnapshot,
+    origin: MultiBufferOffset,
+    destination: MultiBufferOffset,
     kind: MeowSelectionKind,
     forward: bool,
-) -> DisplayPoint {
+) -> MultiBufferOffset {
+    let classifier = snapshot.char_classifier_at(destination);
     if forward {
-        let end = match kind {
-            MeowSelectionKind::Word => crate::motion::next_subword_end(map, point, false, 1, true),
-            MeowSelectionKind::Symbol => {
-                crate::motion::next_word_end(map, point, false, 1, true, true)
+        let mut tail = destination;
+        for character in snapshot.reversed_chars_at(destination) {
+            if is_thing_char(&classifier, kind, character) {
+                tail -= character.len_utf8();
+            } else {
+                break;
             }
-            _ => point,
-        };
-        movement::right(map, end)
+        }
+        tail = tail.max(origin);
+        for character in snapshot.reversed_chars_at(tail) {
+            if tail <= origin
+                || !(character.is_whitespace() || is_symbol_char(&classifier, character))
+            {
+                break;
+            }
+            tail -= character.len_utf8();
+        }
+        tail.max(origin)
     } else {
-        match kind {
-            MeowSelectionKind::Word => crate::motion::previous_subword_start(map, point, false, 1),
-            MeowSelectionKind::Symbol => crate::motion::previous_word_start(map, point, false, 1),
-            _ => point,
+        let mut tail = destination;
+        for character in snapshot.chars_at(destination) {
+            if is_thing_char(&classifier, kind, character) {
+                tail += character.len_utf8();
+            } else {
+                break;
+            }
         }
-    }
-}
-
-fn trim_whitespace_range(
-    map: &DisplaySnapshot,
-    mut range: std::ops::Range<DisplayPoint>,
-) -> std::ops::Range<DisplayPoint> {
-    while range.start < range.end {
-        let Some(character) = map
-            .buffer_snapshot()
-            .chars_at(range.start.to_point(map))
-            .next()
-        else {
-            break;
-        };
-        if !character.is_whitespace() {
-            break;
+        tail = tail.min(origin);
+        for character in snapshot.chars_at(tail) {
+            if tail >= origin
+                || !(character.is_whitespace() || is_symbol_char(&classifier, character))
+            {
+                break;
+            }
+            tail += character.len_utf8();
         }
-        range.start = movement::right(map, range.start);
+        tail.min(origin)
     }
-    while range.start < range.end {
-        let previous = movement::left(map, range.end);
-        let Some(character) = map
-            .buffer_snapshot()
-            .chars_at(previous.to_point(map))
-            .next()
-        else {
-            break;
-        };
-        if !character.is_whitespace() {
-            break;
-        }
-        range.end = previous;
-    }
-    range
 }
 
 fn selection_range(
@@ -1234,11 +1311,93 @@ mod tests {
         let mut cx = meow_context(cx).await;
         cx.set_state("ˇcamelCase next", Mode::MeowNormal);
         cx.simulate_keystrokes("w");
-        cx.assert_state("«camelˇ»Case next", Mode::MeowNormal);
-
-        cx.set_state("ˇcamelCase next", Mode::MeowNormal);
-        cx.simulate_keystrokes("shift-w");
         cx.assert_state("«camelCaseˇ» next", Mode::MeowNormal);
+
+        cx.set_state("ˇfoo_bar baz", Mode::MeowNormal);
+        cx.simulate_keystrokes("w");
+        cx.assert_state("«fooˇ»_bar baz", Mode::MeowNormal);
+
+        cx.set_state("ˇfoo_bar baz", Mode::MeowNormal);
+        cx.simulate_keystrokes("shift-w");
+        cx.assert_state("«foo_barˇ» baz", Mode::MeowNormal);
+
+        cx.set_state("user-fˇull-name here", Mode::MeowNormal);
+        cx.simulate_keystrokes("w");
+        cx.assert_state("user-«fullˇ»-name here", Mode::MeowNormal);
+
+        cx.set_state("user-fˇull-name here", Mode::MeowNormal);
+        cx.simulate_keystrokes("shift-w");
+        cx.assert_state("«user-full-nameˇ» here", Mode::MeowNormal);
+
+        cx.set_state("ˇuser-full-name here", Mode::MeowNormal);
+        cx.simulate_keystrokes("shift-e");
+        cx.assert_state("«user-full-nameˇ» here", Mode::MeowNormal);
+
+        cx.set_state("user-full-nameˇ here", Mode::MeowNormal);
+        cx.simulate_keystrokes("shift-b");
+        cx.assert_state("«ˇuser-full-name» here", Mode::MeowNormal);
+
+        cx.set_state("ˇuser-full-name here", Mode::MeowNormal);
+        cx.simulate_keystrokes("e");
+        cx.assert_state("«userˇ»-full-name here", Mode::MeowNormal);
+    }
+
+    #[gpui::test]
+    async fn test_meow_mark_requires_thing_at_point(cx: &mut gpui::TestAppContext) {
+        let mut cx = meow_context(cx).await;
+        cx.set_state("ˇ... foo", Mode::MeowNormal);
+        cx.simulate_keystrokes("w");
+        cx.assert_state("ˇ... foo", Mode::MeowNormal);
+        cx.simulate_keystrokes("shift-w");
+        cx.assert_state("ˇ... foo", Mode::MeowNormal);
+
+        cx.set_state("one ˇ two", Mode::MeowNormal);
+        cx.simulate_keystrokes("w");
+        cx.assert_state("one ˇ two", Mode::MeowNormal);
+
+        cx.set_state("oneˇ two", Mode::MeowNormal);
+        cx.simulate_keystrokes("w");
+        cx.assert_state("«oneˇ» two", Mode::MeowNormal);
+    }
+
+    #[gpui::test]
+    async fn test_meow_word_selection_skips_punctuation(cx: &mut gpui::TestAppContext) {
+        let mut cx = meow_context(cx).await;
+        cx.set_state("one.ˇ two", Mode::MeowNormal);
+        cx.simulate_keystrokes("b");
+        cx.assert_state("«ˇone». two", Mode::MeowNormal);
+
+        cx.set_state("ˇone. two", Mode::MeowNormal);
+        cx.simulate_keystrokes("e e");
+        cx.assert_state("one.« twoˇ»", Mode::MeowNormal);
+
+        cx.set_state("ˇfoo(bar)", Mode::MeowNormal);
+        cx.simulate_keystrokes("e e");
+        cx.assert_state("foo(«barˇ»)", Mode::MeowNormal);
+
+        cx.set_state("ˇfoo_bar.baz", Mode::MeowNormal);
+        cx.simulate_keystrokes("shift-e shift-e");
+        cx.assert_state("foo_bar.«bazˇ»", Mode::MeowNormal);
+    }
+
+    #[gpui::test]
+    async fn test_meow_selection_type_change_resets_history(cx: &mut gpui::TestAppContext) {
+        let mut cx = meow_context(cx).await;
+        cx.set_state("ˇone two", Mode::MeowNormal);
+        cx.simulate_keystrokes("shift-w e");
+        cx.assert_state("one« twoˇ»", Mode::MeowNormal);
+        cx.simulate_keystrokes("z");
+        cx.assert_state("oneˇ two", Mode::MeowNormal);
+        cx.simulate_keystrokes("z");
+        cx.assert_state("oneˇ two", Mode::MeowNormal);
+    }
+
+    #[gpui::test]
+    async fn test_meow_vertical_movement_keeps_goal_column(cx: &mut gpui::TestAppContext) {
+        let mut cx = meow_context(cx).await;
+        cx.set_state("abˇc\nx\ndef", Mode::MeowNormal);
+        cx.simulate_keystrokes("j j");
+        cx.assert_state("abc\nx\ndeˇf", Mode::MeowNormal);
     }
 
     #[gpui::test]
@@ -1588,15 +1747,15 @@ mod tests {
 
         cx.set_state("aˇbc", Mode::MeowNormal);
         cx.simulate_keystrokes("shift-l d u");
-        cx.assert_state("abˇc", Mode::MeowNormal);
-
-        cx.set_state("aˇbc", Mode::MeowNormal);
-        cx.simulate_keystrokes("i X escape shift-l u z");
         cx.assert_state("abcˇ", Mode::MeowNormal);
 
         cx.set_state("aˇbc", Mode::MeowNormal);
+        cx.simulate_keystrokes("i X escape shift-l u z");
+        cx.assert_state("aˇbc", Mode::MeowNormal);
+
+        cx.set_state("aˇbc", Mode::MeowNormal);
         cx.simulate_keystrokes("i X escape shift-l ; u z");
-        cx.assert_state("abˇc", Mode::MeowNormal);
+        cx.assert_state("aˇbc", Mode::MeowNormal);
     }
 
     #[gpui::test]

@@ -5,9 +5,12 @@ typed selections with history, and a supported subset of the official QWERTY
 example. It uses Zed's editor, anchor, clipboard, and modal infrastructure
 without translating Meow commands into Vim operators.
 
-The current boundary mapping is intentionally provisional: Meow word maps to
-Zed `Object::Subword`, Meow symbol maps to Zed `Object::Word`, and both use
-`ignore_punctuation: false`. Syntax-aware Meow boundary parity belongs in phase 2.
+Word and symbol boundaries follow the Emacs standard syntax table: a word is a
+run of word-syntax characters (alphanumerics, `$`, `%`), a symbol additionally
+spans the symbol constituents `_-+*/&|<>=` plus Zed's language-aware word
+characters, and the word and symbol motions skip punctuation like Emacs
+`forward-word` and `forward-symbol`. Per-language `word_characters` stand in
+for major-mode syntax tables.
 
 Each phase should include focused GPUI tests for its selection direction,
 history behavior, boundary failures, and interactions with INSERT. New commands
@@ -23,8 +26,9 @@ remain unbound until their behavior is implemented and tested.
 
 - Add Meow find and till, block selection, join, thing, visit, and search
   commands.
-- Replace the provisional word and symbol mapping where Meow semantics require
-  different punctuation or syntax behavior.
+- Push the marked word or symbol into search state and highlight its other
+  occurrences, as `meow-mark-word` and `meow-mark-symbol` do once search
+  exists.
 - Preserve optional-selection history across successful selectors and leave
   state unchanged when no target exists.
 

@@ -45,19 +45,22 @@ keeps a selection history so you can step back through selection changes.
   selection workflow before moving from its active head.
 - Uppercase `H`, `J`, `K`, and `L` create or extend an expandable character
   selection.
-- `w` and `W` mark the item under the active head. `e`, `E`, `b`, and `B`
-  select toward the next or previous boundary.
+- `w` and `W` mark the word or symbol under the active head, and do nothing
+  when the head is not on one. `e`, `E`, `b`, and `B` select to the end of the
+  next or the start of the previous word or symbol.
 - `x` selects a logical line without its newline. Repeating `x` expands the
   selection by another logical line in its current direction.
 - `;` reverses the selection without adding history. `z` restores the previous
   selection, including its direction and type. `g` collapses the selection at
   its active head and clears its history.
 
-Meow's word boundaries do not map exactly to Zed's existing boundary types. In
-this first implementation, a Meow word uses Zed's language-aware `Subword`
-boundary and a Meow symbol uses Zed's broader `Word` boundary. Both use
-`ignore_punctuation: false`. This is an approximation, so punctuation and
-language-specific boundaries can differ from Emacs Meow.
+Boundaries follow the Emacs standard syntax table, which Meow uses by default. A
+word is a run of word characters (alphanumerics, `$`, and `%`), so it splits at
+`_`, `-`, and punctuation but not inside `camelCase`. A symbol additionally
+spans the symbol constituents `_-+*/&|<>=` and the language's extra word
+characters, so `W` on `user-full-name` selects all of it. Like Emacs
+`forward-word` and `forward-symbol`, the `e`, `E`, `b`, and `B` selections skip
+punctuation and never include it.
 
 ### Navigation and selection bindings {#navigation-and-selection-bindings}
 
