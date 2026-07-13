@@ -50,6 +50,11 @@ keeps a selection history so you can step back through selection changes.
   next or the start of the previous word or symbol.
 - `x` selects a logical line without its newline. Repeating `x` expands the
   selection by another logical line in its current direction.
+- After `e`, `E`, `b`, `B`, or `x`, digits expand the selection by that many
+  additional targets in its current direction. `0` means ten. Numbered hints
+  temporarily show up to 30 reachable targets in the visible editor; `z`
+  restores the whole pre-expansion selection in one step.
+
 - `;` reverses the selection without adding history. `z` restores the previous
   selection, including its direction and type. `g` collapses the selection at
   its active head and clears its history.
@@ -64,26 +69,27 @@ punctuation and never include it.
 
 ### Navigation and selection bindings {#navigation-and-selection-bindings}
 
-| Key | Action                          | Behavior                                      |
-| --- | ------------------------------- | --------------------------------------------- |
-| `h` | {#action meow::Left}            | Move or extend left                           |
-| `j` | {#action meow::Next}            | Move or extend to the next display line       |
-| `k` | {#action meow::Prev}            | Move or extend to the previous display line   |
-| `l` | {#action meow::Right}           | Move or extend right                          |
-| `H` | {#action meow::LeftExpand}      | Create or extend a character selection left   |
-| `J` | {#action meow::NextExpand}      | Create or extend to the next display line     |
-| `K` | {#action meow::PrevExpand}      | Create or extend to the previous display line |
-| `L` | {#action meow::RightExpand}     | Create or extend a character selection right  |
-| `w` | {#action meow::MarkWord}        | Mark the current word                         |
-| `W` | {#action meow::MarkSymbol}      | Mark the current symbol                       |
-| `e` | {#action meow::NextWord}        | Select forward by word                        |
-| `E` | {#action meow::NextSymbol}      | Select forward by symbol                      |
-| `b` | {#action meow::BackWord}        | Select backward by word                       |
-| `B` | {#action meow::BackSymbol}      | Select backward by symbol                     |
-| `x` | {#action meow::Line}            | Select or expand by logical line              |
-| `;` | {#action meow::Reverse}         | Reverse the active selection                  |
-| `g` | {#action meow::CancelSelection} | Cancel the selection and its history          |
-| `z` | {#action meow::PopSelection}    | Restore the previous selection                |
+| Key          | Action                          | Behavior                                      |
+| ------------ | ------------------------------- | --------------------------------------------- |
+| `h`          | {#action meow::Left}            | Move or extend left                           |
+| `j`          | {#action meow::Next}            | Move or extend to the next display line       |
+| `k`          | {#action meow::Prev}            | Move or extend to the previous display line   |
+| `l`          | {#action meow::Right}           | Move or extend right                          |
+| `H`          | {#action meow::LeftExpand}      | Create or extend a character selection left   |
+| `J`          | {#action meow::NextExpand}      | Create or extend to the next display line     |
+| `K`          | {#action meow::PrevExpand}      | Create or extend to the previous display line |
+| `L`          | {#action meow::RightExpand}     | Create or extend a character selection right  |
+| `w`          | {#action meow::MarkWord}        | Mark the current word                         |
+| `W`          | {#action meow::MarkSymbol}      | Mark the current symbol                       |
+| `e`          | {#action meow::NextWord}        | Select forward by word                        |
+| `E`          | {#action meow::NextSymbol}      | Select forward by symbol                      |
+| `b`          | {#action meow::BackWord}        | Select backward by word                       |
+| `1`–`9`, `0` | {#action meow::Expand}          | Expand by the numbered target (`0` means ten) |
+| `B`          | {#action meow::BackSymbol}      | Select backward by symbol                     |
+| `x`          | {#action meow::Line}            | Select or expand by logical line              |
+| `;`          | {#action meow::Reverse}         | Reverse the active selection                  |
+| `g`          | {#action meow::CancelSelection} | Cancel the selection and its history          |
+| `z`          | {#action meow::PopSelection}    | Restore the previous selection                |
 
 ## Editing {#editing}
 
@@ -147,12 +153,10 @@ The Keymap Editor lists built-in Meow bindings in a separate Meow category.
 
 ## Current limitations {#current-limitations}
 
-- The built-in preset supports only the bindings documented above. Digits and
-  unsupported commands from the official QWERTY example have no Meow binding.
+- Unsupported commands from the official QWERTY example have no Meow binding.
 - MOTION, KEYPAD, and BEACON states are not implemented.
-- Numeric expansion, numbered overlays, find and till, blocks, joins, things,
-  visit and search commands, and syntax-aware Meow boundaries are not
-  implemented.
+- Find and till, blocks, joins, things, visit and search commands, and
+  syntax-aware Meow boundaries are not implemented.
 - Meow currently uses the system clipboard. It does not have a full kill ring,
   fallback commands, repeat, replace-pop, or Meow macro behavior.
 - When Meow takes control of an editor with multiple selections, it keeps only

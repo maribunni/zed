@@ -16,11 +16,12 @@ Each phase should include focused GPUI tests for its selection direction,
 history behavior, boundary failures, and interactions with INSERT. New commands
 remain unbound until their behavior is implemented and tested.
 
-## Phase 1: Numeric expansion and numbered overlays
+## Phase 1: Numeric expansion and numbered overlays (complete)
 
-- Add numeric input state that expands the next supported selection command.
-- Render numbered selection targets with Zed's navigation overlay primitives.
-- Keep count cancellation and selection-history restoration deterministic.
+- Digits expand the active word, symbol, or line selection in its current
+  direction, with `0` selecting the tenth target.
+- Up to 30 numbered targets use Zed's navigation overlay primitives.
+- Timed hint removal and selection-history restoration are deterministic.
 
 ## Phase 2: Find/till, blocks, joins, things, visit/search, and syntax-aware boundaries
 

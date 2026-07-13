@@ -1619,6 +1619,16 @@ mod tests {
             .map(|(keystroke, action)| (keystroke.as_str(), action.to_string()))
             .collect::<HashMap<_, _>>();
         let expected_normal_bindings = [
+            ("1", "\"meow::Expand\", 1"),
+            ("2", "\"meow::Expand\", 2"),
+            ("3", "\"meow::Expand\", 3"),
+            ("4", "\"meow::Expand\", 4"),
+            ("5", "\"meow::Expand\", 5"),
+            ("6", "\"meow::Expand\", 6"),
+            ("7", "\"meow::Expand\", 7"),
+            ("8", "\"meow::Expand\", 8"),
+            ("9", "\"meow::Expand\", 9"),
+            ("0", "\"meow::Expand\", 0"),
             ("h", "meow::Left"),
             ("j", "meow::Next"),
             ("k", "meow::Prev"),

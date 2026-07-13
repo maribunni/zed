@@ -1032,6 +1032,7 @@ impl Vim {
     }
 
     fn deactivate(editor: &mut Editor, cx: &mut Context<Editor>) {
+        meow::clear_meow_expansion_overlays(editor, cx);
         editor.set_cursor_shape(
             EditorSettings::get_global(cx)
                 .cursor_shape
@@ -1224,6 +1225,9 @@ impl Vim {
                 _ => Mode::MeowNormal,
             },
         };
+        if self.modal_mode == ModalEditingMode::Meow && mode != self.mode {
+            self.meow_clear_expansion(window, cx);
+        }
         if self.temp_mode && mode == Mode::Normal {
             self.temp_mode = false;
             self.switch_mode(Mode::Normal, leave_selections, window, cx);
@@ -2021,7 +2025,7 @@ impl Vim {
         let newest = editor.read(cx).selections.newest_anchor().clone();
         let is_multicursor = editor.read(cx).selections.count() > 1;
         if self.modal_mode == ModalEditingMode::Meow {
-            self.meow_selections_changed(&newest, is_multicursor);
+            self.meow_selections_changed(&newest, is_multicursor, window, cx);
             if self.mode == Mode::MeowNormal {
                 self.sync_vim_settings(window, cx);
             }
