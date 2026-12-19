@@ -2308,6 +2308,30 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_meow_escape_dismisses_debugger_hover(cx: &mut gpui::TestAppContext) {
+        let mut cx = meow_context(cx).await;
+        let actions = cx.update(|_, cx| {
+            let bindings =
+                settings::KeymapFile::load_asset_allow_partial_failure("keymaps/meow.json", cx)
+                    .expect("Meow keymap should load");
+            let contexts = [
+                gpui::KeyContext::parse("Editor DebuggerHover MeowControl meow_mode=normal")
+                    .expect("context should parse"),
+            ];
+            gpui::Keymap::new(bindings)
+                .bindings_for_input(
+                    &[gpui::Keystroke::parse("escape").expect("keystroke should parse")],
+                    &contexts,
+                )
+                .0
+                .iter()
+                .map(|binding| binding.action().name().to_string())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(actions.first().map(String::as_str), Some("editor::Cancel"));
+    }
+
+    #[gpui::test]
     async fn test_meow_contexts_do_not_export_vim_contexts(cx: &mut gpui::TestAppContext) {
         let mut cx = meow_context(cx).await;
         cx.set_state("ˇone", Mode::MeowNormal);

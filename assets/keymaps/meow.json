@@ -46,6 +46,12 @@
     }
   },
   {
+    "context": "Editor && DebuggerHover && MeowControl && meow_mode == normal",
+    "bindings": {
+      "escape": "editor::Cancel"
+    }
+  },
+  {
     "context": "meow_mode == insert",
     "bindings": {
       "escape": "meow::InsertExit"
