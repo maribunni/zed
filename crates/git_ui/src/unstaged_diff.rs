@@ -5,7 +5,7 @@ use crate::{
 use anyhow::{Context as _, Result};
 use buffer_diff::DiffHunkStatus;
 use editor::{
-    DiffHunkDelegate, Editor, EditorEvent, ResolvedDiffHunks, SplittableEditor,
+    DiffHunkRenderer, Editor, EditorEvent, SplittableEditor,
     actions::{GoToHunk, GoToPreviousHunk},
 };
 use git::{StageAll, StageAndNext};
@@ -26,94 +26,39 @@ use std::{
     sync::Arc,
 };
 use ui::{DiffStat, Divider, Icon, Tooltip, Window, prelude::*};
-use util::ResultExt as _;
 use workspace::{
     ItemNavHistory, SerializableItem, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView,
     Workspace,
-    item::{Item, ItemEvent, ItemHandle, SaveOptions, TabContentParams},
+    item::{Item, ItemEvent, ItemHandle, SaveOptions},
     searchable::SearchableItemHandle,
 };
 
-pub(crate) struct UnstagedDiffDelegate;
+pub(crate) struct UnstagedDiffHunkRenderer;
 
-impl DiffHunkDelegate for UnstagedDiffDelegate {
-    fn toggle(
-        &self,
-        hunks: Vec<ResolvedDiffHunks>,
-        editor: &mut Editor,
-        window: &mut Window,
-        cx: &mut Context<Editor>,
-    ) {
-        self.stage_or_unstage(true, hunks, editor, window, cx);
-    }
-
-    fn stage_or_unstage(
-        &self,
-        stage: bool,
-        hunks: Vec<ResolvedDiffHunks>,
-        editor: &mut Editor,
-        _window: &mut Window,
-        cx: &mut Context<Editor>,
-    ) {
-        if !stage {
-            return;
-        }
-        let Some(project) = editor.project().cloned() else {
-            return;
-        };
-        for hunks in hunks {
-            let Some(buffer) = hunks.buffer else {
-                continue;
-            };
-            let worktree_ranges = hunks
-                .hunks
-                .into_iter()
-                .map(|hunk| hunk.buffer_range)
-                .collect::<Vec<_>>();
-            if worktree_ranges.is_empty() {
-                continue;
-            }
-            project
-                .update(cx, |project, cx| {
-                    project.stage_hunks(buffer, hunks.diff, worktree_ranges, cx)
-                })
-                .log_err();
-        }
-    }
-
+impl DiffHunkRenderer for UnstagedDiffHunkRenderer {
     fn render_hunk_controls(
         &self,
         row: u32,
         status: &DiffHunkStatus,
         hunk_range: Range<editor::Anchor>,
-        _is_created_file: bool,
-        line_height: Pixels,
+        is_created_file: bool,
         editor: &Entity<Editor>,
         _window: &mut Window,
         cx: &mut App,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         if !ProjectSettings::get_global(cx)
             .git
             .show_stage_restore_buttons
         {
-            return gpui::Empty.into_any_element();
+            return None;
         }
+        let hunk_range_for_restore = hunk_range.clone();
         let hunk_range = hunk_range.start..hunk_range.start;
-        h_flex()
-            .h(line_height)
-            .mr_1()
-            .gap_1()
-            .px_0p5()
-            .pb_1()
-            .border_x_1()
-            .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
-            .rounded_b_lg()
-            .bg(cx.theme().colors().editor_background)
-            .block_mouse_except_scroll()
-            .shadow_md()
+        let controls = h_flex()
+            .gap_0p5()
             .child(
                 Button::new(("stage", row as u64), "Stage")
+                    .size(ButtonSize::Compact)
                     .alpha(if status.is_pending() { 0.66 } else { 1.0 })
                     .tooltip(Tooltip::text("Stage Hunk"))
                     .on_click({
@@ -130,7 +75,32 @@ impl DiffHunkDelegate for UnstagedDiffDelegate {
                         }
                     }),
             )
-            .into_any_element()
+            .child(
+                Button::new(("restore", row as u64), "Restore")
+                    .size(ButtonSize::Compact)
+                    .tooltip(Tooltip::text("Restore Hunk"))
+                    .on_click({
+                        let editor = editor.clone();
+                        let hunk_range = hunk_range_for_restore;
+                        move |_event, window, cx| {
+                            editor.update(cx, |editor, cx| {
+                                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                                let hunks: Vec<_> = editor
+                                    .diff_hunks_in_ranges(
+                                        std::slice::from_ref(&hunk_range),
+                                        &snapshot,
+                                    )
+                                    .collect();
+                                if !hunks.is_empty() {
+                                    editor.apply_restore(hunks, window, cx);
+                                }
+                            });
+                        }
+                    })
+                    .disabled(is_created_file),
+            )
+            .into_any_element();
+        Some(controls)
     }
 
     fn render_hunk_as_staged(&self, _status: &DiffHunkStatus, _cx: &App) -> bool {
@@ -223,8 +193,8 @@ impl UnstagedDiff {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let branch_diff =
-            cx.new(|cx| DiffBufferList::new(DiffBase::Index, project.clone(), window, cx));
+        let git_store = project.read(cx).git_store().clone();
+        let branch_diff = cx.new(|cx| DiffBufferList::new(DiffBase::Index, git_store, None, cx));
         let workspace_handle = workspace.downgrade();
         let diff = cx.new(|cx| {
             DiffMultibuffer::new(
@@ -232,7 +202,7 @@ impl UnstagedDiff {
                 Capability::ReadWrite,
                 "No unstaged changes",
                 move |editor, cx| {
-                    editor.set_diff_hunk_delegate(Some(Arc::new(UnstagedDiffDelegate)), cx);
+                    editor.set_diff_hunk_renderer(Some(Arc::new(UnstagedDiffHunkRenderer)), cx);
                     editor.rhs_editor().update(cx, |rhs_editor, _cx| {
                         rhs_editor.set_read_only(false);
                         rhs_editor.register_addon(GitPanelAddon {
@@ -272,12 +242,15 @@ impl UnstagedDiff {
         let editor = diff.editor().read(cx).rhs_editor().clone();
         let editor = editor.read(cx);
         let snapshot = diff.multibuffer().read(cx).snapshot(cx);
-        let prev_next = snapshot.diff_hunks().nth(1).is_some();
+        let prev_next = snapshot.diff_hunks().next().is_some();
         let (selection, ranges) = diff.selected_ranges(cx);
         let stage = editor
             .diff_hunks_in_ranges(&ranges, &snapshot)
             .next()
             .is_some();
+        let restore = editor
+            .diff_hunks_in_ranges(&ranges, &snapshot)
+            .any(|h| !h.is_created_file());
         let mut stage_all = false;
         self.workspace
             .read_with(cx, |workspace, cx| {
@@ -286,9 +259,12 @@ impl UnstagedDiff {
                 }
             })
             .ok();
+        let restore_all = snapshot.diff_hunks().any(|h| !h.is_created_file());
 
         ButtonStates {
             stage,
+            restore,
+            restore_all,
             prev_next,
             selection,
             stage_all,
@@ -305,10 +281,23 @@ impl UnstagedDiff {
             diff.stage_or_unstage_selected_hunks(true, move_to_next, window, cx)
         });
     }
+
+    fn restore_selected_unstaged_hunks(
+        &mut self,
+        move_to_next: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.diff.update(cx, |diff, cx| {
+            diff.restore_selected_hunks(move_to_next, window, cx)
+        });
+    }
 }
 
 struct ButtonStates {
     stage: bool,
+    restore: bool,
+    restore_all: bool,
     prev_next: bool,
     selection: bool,
     stage_all: bool,
@@ -352,16 +341,6 @@ impl Item for UnstagedDiff {
         Some("Unstaged Changes".into())
     }
 
-    fn tab_content(&self, params: TabContentParams, _window: &Window, _cx: &App) -> AnyElement {
-        Label::new(self.tab_content_text(0, _cx))
-            .color(if params.selected {
-                Color::Default
-            } else {
-                Color::Muted
-            })
-            .into_any_element()
-    }
-
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
         "Unstaged Changes".into()
     }
@@ -380,6 +359,10 @@ impl Item for UnstagedDiff {
         f: &mut dyn FnMut(gpui::EntityId, &dyn project::ProjectItem),
     ) {
         self.diff.read(cx).for_each_project_item(cx, f);
+    }
+
+    fn active_project_path(&self, cx: &App) -> Option<ProjectPath> {
+        self.diff.read(cx).active_project_path(cx)
     }
 
     fn set_nav_history(
@@ -529,7 +512,6 @@ impl SerializableItem for UnstagedDiff {
         _: &mut Workspace,
         _: workspace::ItemId,
         _: bool,
-        _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Task<Result<()>>> {
         Some(Task::ready(Ok(())))
@@ -587,6 +569,20 @@ impl UnstagedDiffToolbar {
         });
     }
 
+    fn restore_selected_unstaged_hunks(
+        &mut self,
+        move_to_next: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(unstaged_diff) = self.unstaged_diff(cx) else {
+            return;
+        };
+        unstaged_diff.update(cx, |unstaged_diff, cx| {
+            unstaged_diff.restore_selected_unstaged_hunks(move_to_next, window, cx);
+        });
+    }
+
     fn stage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace
             .update(cx, |workspace, cx| {
@@ -598,6 +594,24 @@ impl UnstagedDiffToolbar {
                 });
             })
             .ok();
+    }
+
+    fn restore_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(unstaged_diff) = self.unstaged_diff(cx) else {
+            return;
+        };
+        let diff = unstaged_diff.read(cx).diff.read(cx);
+        let editor = diff.editor().read(cx).rhs_editor().clone();
+        let snapshot = diff.multibuffer().read(cx).snapshot(cx);
+        let hunks: Vec<_> = snapshot
+            .diff_hunks()
+            .filter(|h| !h.is_created_file())
+            .collect();
+        if !hunks.is_empty() {
+            editor.update(cx, |editor, cx| {
+                editor.apply_restore(hunks, window, cx);
+            });
+        }
     }
 }
 
@@ -712,12 +726,20 @@ impl Render for UnstagedDiffToolbar {
                                     this.stage_selected_unstaged_hunks(true, window, cx)
                                 })),
                         )
-                    }),
+                    })
+                    .child(
+                        Button::new("restore", "Restore")
+                            .disabled(!button_states.restore)
+                            .tooltip(Tooltip::text("Restore Selected Hunks"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.restore_selected_unstaged_hunks(false, window, cx)
+                            })),
+                    ),
             )
             .child(Divider::vertical())
             .child(
                 Button::new("stage-all", "Stage All")
-                    .width(rems_from_px(80.))
+                    .width(rems_from_px(80_f32))
                     .disabled(!button_states.stage_all)
                     .tooltip(Tooltip::for_action_title_in(
                         "Stage All Changes",
@@ -725,6 +747,14 @@ impl Render for UnstagedDiffToolbar {
                         &focus_handle,
                     ))
                     .on_click(cx.listener(|this, _, window, cx| this.stage_all(window, cx))),
+            )
+            .child(Divider::vertical())
+            .child(
+                Button::new("restore-all", "Restore All")
+                    .width(rems_from_px(80_f32))
+                    .disabled(!button_states.restore_all)
+                    .tooltip(Tooltip::text("Restore All Changes"))
+                    .on_click(cx.listener(|this, _, window, cx| this.restore_all(window, cx))),
             )
     }
 }
